@@ -172,7 +172,7 @@ namespace mp3d
                     const int ijk = i + j*jj + k*kk;
                     if (ql[ijk] > ql_min<TF>)
                     {
-                        const TF xc_raw  = rho[k] * ql[ijk] / nc;    // Mean mass of cloud drops [kg]
+                        const TF xc_raw  = ql[ijk] / nc;    // Mean mass of cloud drops [kg]
                         const TF xc      = std::min(std::max(xc_raw, mc_min<TF>), mc_max<TF>);   // clamp para evitar explosão
                         const TF tau     = TF(1.) - ql[ijk] / (ql[ijk] + qr[ijk] + dsmall);    // SB06, Eq 5
                         const TF phi_au  = TF(600.) * pow(tau, TF(0.68)) * fm::pow3(TF(1.) - pow(tau, TF(0.68)));    // UCLA-LES
@@ -208,7 +208,7 @@ namespace mp3d
                     {
                         const TF tau     = TF(1.) - ql[ijk] / (ql[ijk] + qr[ijk]); // SB06, Eq 5
                         const TF phi_ac  = fm::pow4(tau / (tau + TF(5e-5))); // SB06, Eq 8
-                        const TF ac_tend = k_cr * ql[ijk] *  qr[ijk] * phi_ac * sqrt(rho_0<TF> / rho[k]); // SB06, Eq 7  // DIVERGÊNCIA ?
+                        const TF ac_tend = k_cr * ql[ijk] *  qr[ijk] * phi_ac * sqrt(rho_0<TF> / rho[k]); // SB06, Eq 7
 
                         qrt[ijk]  += ac_tend;
                         qtt[ijk]  -= ac_tend;
@@ -246,15 +246,15 @@ namespace mp3d
                     if (ql[ijk] > ql_min<TF>)
                     {
                         const TF nc_val  = std::max(nc[ijk], TF(1.));
-                        const TF xc_raw  = rho[k] * ql[ijk] / nc_val;   // Mean mass of cloud drops [kg]
+                        const TF xc_raw  = ql[ijk] / nc_val;   // Mean mass of cloud drops [kg]
                         const TF xc      = std::min(std::max(xc_raw, mc_min<TF>), mc_max<TF>);   // clamp para evitar explosão
                         const TF tau     = TF(1.) - ql[ijk] / (ql[ijk] + qr[ijk] + dsmall);    // SB06, Eq 5
                         const TF phi_au  = TF(600.) * pow(tau, TF(0.68)) * fm::pow3(TF(1.) - pow(tau, TF(0.68)));    // UCLA-LES
                         const TF au_tend = rho_0<TF> * kccxs * fm::pow2(ql[ijk]) * fm::pow2(xc) *
-                                            (TF(1.) + phi_au / fm::pow2(TF(1.)-tau)); // SB06, eq 4   // DIVERGÊNCIA?
+                                            (TF(1.) + phi_au / fm::pow2(TF(1.)-tau)); // SB06, eq 4
 
                         qrt[ijk]  += au_tend;
-                        nrt[ijk]  += au_tend * rho[k] / x_star;
+                        nrt[ijk]  += au_tend * rho[k] / x_star;  // Diferente do roteiro
                         qtt[ijk]  -= au_tend;
                         thlt[ijk] += Lv<TF> / (cp<TF> * exner[k]) * au_tend;
 
@@ -461,7 +461,7 @@ namespace mp2d
                     const TF ev_tend = TF(2.) * pi<TF> * dr * Glv * S * F * nr[ijk] / rho[k];
 
                     qrt[ijk]  += ev_tend;
-                    nrt[ijk]  += lambda_evap * ev_tend * rho[k] / mr;
+                    nrt[ijk]  += lambda_evap * ev_tend * rho[k] / mr;  // Diferente do roteiro
                     qtt[ijk]  -= ev_tend;
                     thlt[ijk] += Lv<TF> / (cp<TF> * exner[k]) * ev_tend;
                 }
@@ -804,10 +804,6 @@ void Microphys_2mom_warm_mod<TF>::create(
     // 2. Cross-reference with the variables requested in the .ini file:
     crosslist = cross.get_enabled_variables(allowed_crossvars);
 
-    // Inicialização robusta (fld já está alocado aqui).
-    std::fill(fields.sp.at("nc")->fld.begin(), fields.sp.at("nc")->fld.end(), Nc0);
-    std::fill(fields.sp.at("na")->fld.begin(), fields.sp.at("na")->fld.end(), Na0);
-
 }
 
 #ifndef USECUDA
@@ -859,9 +855,32 @@ void Microphys_2mom_warm_mod<TF>::exec(Thermo<TF>& thermo, const double dt, Stat
     // -----------------------------------------------------------------
     if (first_exec) {
         if (swprognc) {
-            for (int ijk = 0; ijk < gd.ncells; ++ijk) {
-                nc[ijk] = (ql->fld[ijk] > ql_min<TF>) ? Nc0 : TF(0);
-                na[ijk] = Na0;
+            for (int k = gd.kstart; k < gd.kend; ++k) {
+                const TF rho_k = rho[k];
+                for (int j = gd.jstart; j < gd.jend; ++j) {
+                    #pragma ivdep
+                    for (int i = gd.istart; i < gd.iend; ++i) {
+                        const int ijk = i + j*gd.icells + k*gd.ijcells;
+                        // Conversão m^-3 -> kg^-1 (número específico)
+                        nc[ijk] = (ql->fld[ijk] > ql_min<TF>) ? (Nc0 / rho_k) : TF(0);
+                        na[ijk] = Na0 / rho_k;
+                    }
+                }
+            }
+        }
+        else
+        {
+            // Modo validação: fixar nc = Nc0 (em número específico kg^-1)
+            for (int k = gd.kstart; k < gd.kend; ++k) {
+                const TF rho_k = rho[k];
+                const TF nc_val = Nc0 / rho_k;
+                for (int j = gd.jstart; j < gd.jend; ++j) {
+                    #pragma ivdep
+                    for (int i = gd.istart; i < gd.iend; ++i) {
+                        const int ijk = i + j*gd.icells + k*gd.ijcells;
+                        nc[ijk] = nc_val;
+                    }
+                }
             }
         }
         first_exec = false;
