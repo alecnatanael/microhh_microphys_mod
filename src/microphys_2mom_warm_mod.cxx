@@ -254,7 +254,8 @@ namespace mp3d
                                             (TF(1.) + phi_au / fm::pow2(TF(1.)-tau)); // SB06, eq 4
 
                         qrt[ijk]  += au_tend;
-                        nrt[ijk]  += au_tend * rho[k] / x_star;  // Diferente do roteiro
+                        // nrt[ijk]  += au_tend * rho[k] / x_star;  // Diferente do roteiro
+                        nrt[ijk]  += au_tend / x_star;  // Corrigido
                         qtt[ijk]  -= au_tend;
                         thlt[ijk] += Lv<TF> / (cp<TF> * exner[k]) * au_tend;
 
@@ -461,7 +462,8 @@ namespace mp2d
                     const TF ev_tend = TF(2.) * pi<TF> * dr * Glv * S * F * nr[ijk] / rho[k];
 
                     qrt[ijk]  += ev_tend;
-                    nrt[ijk]  += lambda_evap * ev_tend * rho[k] / mr;  // Diferente do roteiro
+                    // nrt[ijk]  += lambda_evap * ev_tend * rho[k] / mr;  // Diferente do roteiro
+                    nrt[ijk]  += lambda_evap * ev_tend / mr;  // Corrigido
                     qtt[ijk]  -= ev_tend;
                     thlt[ijk] += Lv<TF> / (cp<TF> * exner[k]) * ev_tend;
                 }
@@ -812,9 +814,7 @@ void Microphys_2mom_warm_mod<TF>::exec(Thermo<TF>& thermo, const double dt, Stat
 {
     auto& gd = grid.get_grid_data();
 
-    // Remove spurious negative values from na, qr and nr fields
-    remove_negative_values(fields.sp.at("na")->fld.data(), gd.istart, gd.jstart, gd.kstart,
-                           gd.iend, gd.jend, gd.kend, gd.icells, gd.ijcells);
+    // Remove spurious negative values from qr and nr fields
     remove_negative_values(fields.sp.at("qr")->fld.data(), gd.istart, gd.jstart, gd.kstart,
                            gd.iend, gd.jend, gd.kend, gd.icells, gd.ijcells);
     remove_negative_values(fields.sp.at("nr")->fld.data(), gd.istart, gd.jstart, gd.kstart,
@@ -832,10 +832,6 @@ void Microphys_2mom_warm_mod<TF>::exec(Thermo<TF>& thermo, const double dt, Stat
     // Get pressure and exner function from thermodynamics
     std::vector<TF> p     = thermo.get_basestate_vector("p");
     std::vector<TF> exner = thermo.get_basestate_vector("exner");
-
-    // Remover valores negativos em nc (proteção contra tendências numéricas)
-    remove_negative_values(fields.sp.at("nc")->fld.data(), gd.istart, gd.jstart, gd.kstart,
-                           gd.iend, gd.jend, gd.kend, gd.icells, gd.ijcells);
 
     // Obter velocidade vertical (w) e campos para velocidade efetiva wef
     const TF* const restrict w = fields.mp.at("w")->fld.data();  // modificado de sp para mp
@@ -930,17 +926,29 @@ void Microphys_2mom_warm_mod<TF>::exec(Thermo<TF>& thermo, const double dt, Stat
                         const TF wef   = w[ijk] + cw * std::sqrt(TF(2) * e_sgs / TF(3));
 
                         const TF Temp  = thl[ijk] * exner[k]
-                                    + Constants::Lv<TF> * ql->fld[ijk] / (Constants::cp<TF> * exner[k]); // DIFERENTE DA Eq. 3.6
-                        const TF Ntot  = rho[k]*(na[ijk] + nc[ijk]);  // População total disponível - Tentei corrigir unidades aqui
+                                    + Constants::Lv<TF> * ql->fld[ijk] / (Constants::cp<TF> * exner[k]); // DIFERENTE DA Eq. 3.6?
+                        
+                        // const TF Ntot  = rho[k]*(na[ijk] + nc[ijk]);  // População total disponível - Tentei corrigir unidades aqui
 
-                        // Calcular N_act (m-3)
+                        // // Calcular N_act (m-3)
+                        // const TF Nact  = arg_nact(wef, Temp, p0_k, Ntot,
+                        //                         rg_aerosol, sig_aerosol, kap_aerosol);
+
+                        // // Taxa de ativação A_act (m-3 s-1)
+                        // const TF A_act = std::min(
+                        //         std::max(TF(0), Nact - rho[k]*nc[ijk]) / TF(dt),
+                        //         rho[k]*na[ijk] / TF(dt) ) / rho[k];   // Tentei corrigir unidades aqui
+
+                        // Proteção contra nc/na negativos (overshoot de advecção)
+                        const TF nc_safe = std::max(nc[ijk], TF(0));
+                        const TF na_safe = std::max(na[ijk], TF(0));
+
+                        const TF Ntot  = rho[k]*(na_safe + nc_safe);
                         const TF Nact  = arg_nact(wef, Temp, p0_k, Ntot,
                                                 rg_aerosol, sig_aerosol, kap_aerosol);
-
-                        // Taxa de ativação A_act (m-3 s-1)
                         const TF A_act = std::min(
-                                std::max(TF(0), Nact - rho[k]*nc[ijk]) / TF(dt),
-                                rho[k]*na[ijk] / TF(dt) ) / rho[k];   // Tentei corrigir unidades aqui
+                                std::max(TF(0), Nact - rho[k]*nc_safe) / TF(dt),
+                                rho[k]*na_safe / TF(dt) ) / rho[k];
 
                         // Atualizar tendências: consome aerossol 'na' e aumenta gotículas 'nc'
                         nat[ijk] -= A_act;
